@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Lab Rakit PET</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:#0f1720;color:#e8eef5;font:14px/1.4 system-ui,sans-serif}
+body{display:flex;flex-direction:column}
+header,footer{background:#18232f;padding:6px 8px;flex:none}
+header div{display:flex;gap:6px;overflow-x:auto}
+button{font:inherit;color:#e8eef5;background:#263646;border:1px solid #3a4d61;border-radius:8px;padding:6px 10px;min-height:36px;white-space:nowrap}
+button:disabled{opacity:.4}
+#board{flex:1;min-height:0;width:100%;touch-action:none;display:block}
+#status{font-weight:700;margin-bottom:4px}
+#hint{color:#9fb3c8;font-size:13px;min-height:18px}
+#panel{display:none;max-height:38vh;overflow:auto;background:#18232f;padding:0 10px}
+#panel.open{display:block}ul{padding-left:18px;margin:4px 0}
+text{user-select:none;-webkit-user-select:none;pointer-events:none}
+</style></head><body>
+<header><div><button id="undo">Urungkan</button><button id="del" disabled>Hapus kabel</button><button id="zin">＋</button><button id="zout">－</button><button id="fit">Pas layar</button><button id="demo">Contoh benar</button><button id="clear">Kosongkan</button></div></header>
+<svg id="board"></svg>
+<div id="panel"></div>
+<footer><div id="status"></div><div id="hint"></div><button id="more">Hasil pemeriksaan</button></footer>
+<script>
+const PARTS=[
+['ADP','Adaptor 5V + jack',[['+','+5V'],['-','GND']]],
+['F','Sekring 3A',[['1','sisi adaptor'],['2','sisi jalur +5V']]],
+['D','Dioda 1N5822',[['A','anoda (tanpa garis)'],['K','katoda (GARIS)']]],
+['ESP','ESP32-S3',[['3V3'],['5V'],['GND'],['4'],['8'],['9'],['10'],['11'],['12'],['13'],['14'],['15'],['16'],['17'],['18']]],
+['MIC','Mikrofon INMP441',[['VDD'],['GND'],['LR','L/R'],['SCK'],['WS'],['SD']]],
+['AMP','Amplifier MAX98357A',[['VIN'],['GND'],['SD'],['BCLK'],['LRC'],['DIN'],['O+','output +'],['O-','output -']]],
+['SPK','Speaker 4Ω',[['1'],['2']]],
+['TFT','Layar ILI9341',[['VCC'],['GND'],['CS'],['RST','RESET'],['DC'],['MOSI'],['SCK'],['LED'],['MISO']]],
+['IC','IC 74HCT244N',[1,2,4,6,8,10,11,13,15,17,18,19,20].map(n=>['p'+n,'pin '+n])],
+['R','Resistor 330Ω',[['1'],['2']]],
+['RING','LED ring 12',[['5V'],['GND'],['DIN']]],
+['BTN','Tombol',[['1'],['2 (diagonal)']].map((p,i)=>[String(i+1),p[0]==='1'?'kaki 1':'kaki diagonal'])],
+['C1','Kapasitor 1000µF (sekring)',[['+'],['-','− (bergaris)']]],
+['C2','Kapasitor 1000µF (ring)',[['+'],['-','− (bergaris)']]],
+['C3','Kapasitor 470µF (amp)',[['+'],['-','− (bergaris)']]],
+['C4','Kapasitor 470µF (ESP32)',[['+'],['-','− (bergaris)']]],
+['C5','Kapasitor 100µF (mikrofon)',[['+'],['-','− (bergaris)']]],
+['C6','Kapasitor 100µF (layar)',[['+'],['-','− (bergaris)']]]
+];
+// kelompok sambungan yang benar; anggota pertama = acuan
+function groups(o){
+ const g=[
+ ['ADP.-','ESP.GND','MIC.GND','MIC.LR','AMP.GND','TFT.GND','IC.p1','IC.p4','IC.p6','IC.p8','IC.p10','IC.p11','IC.p13','IC.p15','IC.p17','IC.p19','RING.GND','BTN.'+(o.btn?1:2),'C1.-','C2.-','C3.-','C4.-','C5.-','C6.-'],
+ ['F.2','D.A','AMP.VIN','IC.p20','RING.5V','C1.+','C2.+','C3.+'],
+ ['ADP.+','F.1'],['D.K','ESP.5V','C4.+'],
+ ['ESP.3V3','MIC.VDD','AMP.SD','TFT.VCC','TFT.LED','C5.+','C6.+'],
+ ['ESP.4','BTN.'+(o.btn?2:1)],
+ ['ESP.14','MIC.SCK','AMP.BCLK'],['ESP.15','MIC.WS','AMP.LRC'],['ESP.16','MIC.SD'],['ESP.17','AMP.DIN'],
+ ['ESP.10','TFT.CS'],['ESP.9','TFT.RST'],['ESP.8','TFT.DC'],['ESP.11','TFT.MOSI'],['ESP.12','TFT.SCK'],['ESP.13','TFT.MISO'],
+ ['ESP.18','IC.p2'],['IC.p18','R.1'],['R.2','RING.DIN'],
+ ['AMP.O+','SPK.'+(o.spk?2:1)],['AMP.O-','SPK.'+(o.spk?1:2)]];
+ return g;
+}
+function uf(pairs){const p={};const f=a=>{while(p[a]!==undefined&&p[a]!==a)a=p[a];return a};
+ for(const [a,b] of pairs){p[a]??=a;p[b]??=b;p[f(a)]=f(b)}return f}
+function check(wires){
+ const f=uf(wires), same=(a,b)=>f(a)===f(b);
+ const o={btn:same('BTN.1','ADP.-')||same('BTN.2','ESP.4'),spk:same('SPK.2','AMP.O+')||same('SPK.1','AMP.O-')};
+ const g=groups(o), danger=[], wrong=[], missing=[];
+ // korslet: sekring ikut menghantar
+ const s=uf([...wires,['F.1','F.2']]);
+ const rails={'+5V':['ADP.+','ESP.5V'],'GND':['ADP.-','ESP.GND'],'3V3':['ESP.3V3']};
+ const names=Object.keys(rails);
+ for(let i=0;i<3;i++)for(let j=i+1;j<3;j++)
+  if(rails[names[i]].some(a=>rails[names[j]].some(b=>s(a)===s(b))))danger.push('KORSLET: '+names[i]+' tersambung ke '+names[j]+'. Jangan pernah dicolok.');
+ if(same('D.K','F.2')&&same('D.A','ESP.5V'))danger.push('Dioda terbalik: garis harus di sisi ESP32.');
+ else if(same('ESP.5V','F.2'))danger.push('Pin 5V ESP32 langsung ke jalur +5V, dioda terlewati.');
+ if(same('ADP.+','F.2'))danger.push('Sekring terlewati: adaptor langsung ke jalur +5V.');
+ for(let n=1;n<=6;n++){if(same('C'+n+'.+','ADP.-')||same('C'+n+'.-','F.2')||same('C'+n+'.-','ESP.3V3'))danger.push('Kapasitor C'+n+' terbalik, bisa meletus.')}
+ if(same('SPK.1','ADP.-')||same('SPK.2','ADP.-'))danger.push('Speaker tersambung ke GND. Speaker hanya ke output + dan - amplifier.');
+ if(same('MIC.VDD','F.2'))danger.push('Mikrofon mendapat 5V. Harus 3V3.');
+ // salah sambung: dua kelompok berbeda jadi satu
+ const owner={};g.forEach((m,i)=>m.forEach(p=>owner[p]=i));
+ const nets={};for(const w of wires)for(const p of w){(nets[f(p)]??=new Set()).add(p)}
+ for(const set of Object.values(nets)){const seen={};for(const p of set)if(owner[p]!==undefined)seen[owner[p]]??=p;
+  const v=Object.values(seen);for(let i=1;i<v.length;i++)wrong.push([v[0],v[i]])}
+ let total=0;for(const m of g)for(const p of m.slice(1)){total++;if(!same(m[0],p))missing.push([m[0],p])}
+ return {danger,wrong,missing,total,groups:g};
+}
+const $=id=>document.getElementById(id);
+const NS='http://www.w3.org/2000/svg';
+function S(tag,at={},text){const e=document.createElementNS(NS,tag);for(const k in at)e.setAttribute(k,at[k]);if(text!==undefined)e.textContent=text;return e}
+// posisi, warna papan, pin di sisi kiri (L) atau kanan (R)
+const LOOK={ADP:[20,20,'#37474f','R'],F:[240,20,'#6d5a2b','R'],D:[470,20,'#333333','R'],
+MIC:[20,190,'#4a2c6d','R'],AMP:[20,420,'#0d47a1','R'],SPK:[20,720,'#455a64','R'],BTN:[20,860,'#7a1f1f','R'],
+ESP:[300,190,'#14452f','R'],TFT:[560,190,'#8e2424','L'],IC:[560,510,'#242424','L'],R:[560,970,'#7a5c36','L'],RING:[300,720,'#1c1c1c','L'],
+C1:[800,20,'#1a237e','L'],C2:[800,160,'#1a237e','L'],C3:[800,300,'#1a237e','L'],C4:[800,440,'#1a237e','L'],C5:[800,580,'#1a237e','L'],C6:[800,720,'#1a237e','L']};
+const W=190,ROW=30,HEAD=44;
+const label={};for(const [id,name,pins] of PARTS)for(const [p,t] of pins)label[id+'.'+p]=name+' · '+(t||p);
+let wires=[],pos={},sel=null,selWire=-1,armed=null;
+for(const [id] of PARTS)pos[id]=LOOK[id].slice(0,2);
+try{const d=JSON.parse(localStorage.getItem('labpet2'))||{};wires=(d.wires||[]).filter(w=>label[w[0]]&&label[w[1]]);Object.assign(pos,d.pos||{})}catch(e){}
+function save(){try{localStorage.setItem('labpet2',JSON.stringify({wires,pos}))}catch(e){}}
+function at(k){const [id,p]=k.split('.'),part=PARTS.find(q=>q[0]===id),i=part[2].findIndex(q=>String(q[0])===p);
+ const right=LOOK[id][3]==='R';return [pos[id][0]+(right?W:0),pos[id][1]+HEAD+i*ROW+12,right?1:-1]}
+const svg=$('board');let view={x:0,y:0,w:1010,h:1100};
+function setView(){svg.setAttribute('viewBox',view.x+' '+view.y+' '+view.w+' '+view.h)}
+function color(a,b){const s=a+' '+b;
+ if(/ADP\.-|\.GND|C\d\.-/.test(s))return '#90a4ae';if(/ADP\.\+|F\.|D\.|VIN|5V|C\d\.\+|p20/.test(s))return '#ff5252';if(/3V3|VDD|VCC/.test(s))return '#ffa726';
+ const c=['#40c4ff','#69f0ae','#ffee58','#b388ff','#ff80ab','#a7ffeb','#ffd180','#c6ff00'];let h=0;for(const ch of s)h=(h*31+ch.charCodeAt(0))>>>0;return c[h%c.length]}
+function art(g,id,x,y){const a=(t,o)=>g.append(S(t,Object.assign({opacity:.35},o)));
+ if(id==='SPK'){a('circle',{cx:x+55,cy:y+72,r:28,fill:'#000',opacity:.6});a('circle',{cx:x+55,cy:y+72,r:10,fill:'#ccc'})}
+ if(id==='RING')for(let i=0;i<12;i++){const t=i*Math.PI/6;a('circle',{cx:x+140+32*Math.cos(t),cy:y+84+32*Math.sin(t),r:6,fill:'#fff',opacity:.7})}
+ if(id==='TFT'){a('rect',{x:x+95,y:y+60,width:80,height:110,fill:'#000',opacity:.7,rx:4})}
+ if(id==='ESP'){a('rect',{x:x+30,y:y+60,width:90,height:110,fill:'#cfd8dc',rx:4});g.append(S('text',{x:x+75,y:y+120,fill:'#000','text-anchor':'middle','font-size':15},'WROOM'))}
+ if(id[0]==='C')a('circle',{cx:x+150,cy:y+70,r:24,fill:'#90caf9'});
+ if(id==='MIC')a('circle',{cx:x+55,cy:y+110,r:18,fill:'#000',opacity:.7});
+ if(id==='BTN')a('circle',{cx:x+55,cy:y+72,r:18,fill:'#ff5252',opacity:.9})}
+function draw(){
+ const f=uf(wires),used=new Set(wires.flat());
+ svg.replaceChildren();
+ const defs=S('defs'),pat=S('pattern',{id:'g',width:30,height:30,patternUnits:'userSpaceOnUse'});pat.append(S('circle',{cx:2,cy:2,r:1.5,fill:'#33475c'}));defs.append(pat);
+ svg.append(defs,S('rect',{x:-4000,y:-4000,width:9000,height:9000,fill:'url(#g)'}));
+ for(const [id,name,pins] of PARTS){const [x,y]=pos[id],right=LOOK[id][3]==='R',g=S('g',{'data-part':id});
+  const h=Math.max(HEAD+pins.length*ROW+6,id==='SPK'||id==='BTN'?106:id==='RING'?136:106);
+  g.append(S('rect',{x,y,width:W,height:h,rx:12,fill:LOOK[id][2],stroke:'#6b86a3','stroke-width':1.5}));
+  art(g,id,x,y);
+  g.append(S('text',{x:x+W/2,y:y+23,fill:'#fff','text-anchor':'middle','font-size':name.length>22?12:15,'font-weight':700},name));
+  pins.forEach(([p,t])=>{const k=id+'.'+p,[px,py]=at(k);
+   g.append(S('text',{x:right?px-16:px+16,y:py+5,fill:'#fff','font-size':t&&t.length>12?12:14,'text-anchor':right?'end':'start'},String(t||p)))});
+  svg.append(g)}
+ wires.forEach((w,i)=>{const [x1,y1,d1]=at(w[0]),[x2,y2,d2]=at(w[1]),b=Math.max(50,Math.abs(x2-x1)/2);
+  const d=`M${x1} ${y1} C${x1+d1*b} ${y1} ${x2+d2*b} ${y2} ${x2} ${y2}`;
+  svg.append(S('path',{d,fill:'none',stroke:i===selWire?'#fff':color(w[0],w[1]),'stroke-width':i===selWire?7:3.5,opacity:selWire<0||i===selWire?.95:.35,'stroke-linecap':'round'}));
+  svg.append(S('path',{d,fill:'none',stroke:'transparent','stroke-width':14,'data-wire':i}))});
+ for(const [id,,pins] of PARTS)for(const [p] of pins){const k=id+'.'+p,[px,py]=at(k);
+  svg.append(S('circle',{cx:px,cy:py,r:k===sel?11:7,fill:k===sel?'#fff':used.has(k)?'#ffd54f':'#0f1720',stroke:'#ffd54f','stroke-width':2.5}));
+  svg.append(S('circle',{cx:px,cy:py,r:15,fill:'transparent','data-pin':k}))}
+ report()}
+function report(){
+ const r=check(wires),st=$('status');
+ if(r.danger.length){st.style.color='#ff6e6e';st.textContent='⚠ '+r.danger[0]}
+ else if(r.wrong.length){st.style.color='#ffc857';st.textContent=r.wrong.length+' salah sambung'}
+ else if(!r.missing.length){st.style.color='#7ee08a';st.textContent='✔ Semua sambungan sesuai rancangan'}
+ else{st.style.color='#e8eef5';st.textContent='Terpasang '+(r.total-r.missing.length)+' dari '+r.total+', belum ada kesalahan'}
+ $('hint').textContent=sel?'Dipilih: '+label[sel]+'. Ketuk pin tujuan.':selWire>=0?label[wires[selWire][0]]+' — '+label[wires[selWire][1]]:'Ketuk pin ke pin. Geser komponen atau latar.';
+ $('del').disabled=selWire<0;
+ const P=$('panel');P.replaceChildren();
+ const sec=(t,items,c)=>{if(!items.length)return;const h=document.createElement('p');h.textContent=t;h.style.color=c;h.style.fontWeight=700;const u=document.createElement('ul');
+  for(const i of items){const li=document.createElement('li');li.textContent=i;u.append(li)}P.append(h,u)};
+ sec('Bahaya',r.danger,'#ff6e6e');sec('Salah sambung',r.wrong.map(([a,b])=>label[a]+' ✕ '+label[b]),'#ffc857');
+ sec('Belum tersambung ('+r.missing.length+')',r.missing.map(([a,b])=>label[b]+' → '+label[a]),'#e8eef5');
+ if(!P.children.length)sec('Hasil',['Tidak ada masalah ditemukan.'],'#7ee08a')}
+function pt(e){const m=svg.getScreenCTM().inverse();return new DOMPoint(e.clientX,e.clientY).matrixTransform(m)}
+function zoom(k,c){c=c||{x:view.x+view.w/2,y:view.y+view.h/2};const w=Math.min(3000,Math.max(250,view.w*k));k=w/view.w;
+ view={x:c.x-(c.x-view.x)*k,y:c.y-(c.y-view.y)*k,w,h:view.h*k};setView()}
+const fingers=new Map();let drag=null,pinch=0;
+svg.addEventListener('pointerdown',e=>{try{svg.setPointerCapture(e.pointerId)}catch(_){}
+ fingers.set(e.pointerId,e);if(fingers.size>1){drag=null;pinch=0;return}
+ const t=e.target;drag={x:e.clientX,y:e.clientY,moved:false,pin:t.dataset.pin,wire:t.dataset.wire,part:t.closest('[data-part]')?.dataset.part,last:pt(e)}});
+svg.addEventListener('pointermove',e=>{if(!fingers.has(e.pointerId))return;fingers.set(e.pointerId,e);
+ if(fingers.size===2){const [a,b]=[...fingers.values()],d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);
+  if(pinch&&d)zoom(pinch/d,pt({clientX:(a.clientX+b.clientX)/2,clientY:(a.clientY+b.clientY)/2}));pinch=d;return}
+ if(!drag)return;if(!drag.moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<8)return;drag.moved=true;
+ const p=pt(e),dx=p.x-drag.last.x,dy=p.y-drag.last.y;
+ if(drag.part&&!drag.pin){pos[drag.part]=[pos[drag.part][0]+dx,pos[drag.part][1]+dy];drag.last=p;draw()}
+ else{view.x-=dx;view.y-=dy;setView()}});
+function end(e){fingers.delete(e.pointerId);pinch=0;const d=drag;drag=null;if(!d||e.type==='pointercancel')return;
+ if(d.moved){save();return}
+ if(d.pin){selWire=-1;if(!sel)sel=d.pin;else if(sel===d.pin)sel=null;else{if(!wires.some(w=>w.includes(sel)&&w.includes(d.pin)))wires.push([sel,d.pin]);sel=null;save()}}
+ else if(d.wire!==undefined){selWire=+d.wire;sel=null}else{selWire=-1;sel=null}
+ draw()}
+svg.addEventListener('pointerup',end);svg.addEventListener('pointercancel',end);
+svg.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY>0?1.1:.9,pt(e))},{passive:false});
+function fit(){const xs=Object.values(pos),x=Math.min(...xs.map(p=>p[0]))-20,y=Math.min(...xs.map(p=>p[1]))-20;
+ view={x,y,w:Math.max(...xs.map(p=>p[0]))+W+20-x,h:Math.max(...xs.map(p=>p[1]))+170-y};setView()}
+$('zin').onclick=()=>zoom(.75);$('zout').onclick=()=>zoom(1.33);$('fit').onclick=fit;
+$('more').onclick=()=>$('panel').classList.toggle('open');
+$('undo').onclick=()=>{wires.pop();sel=null;selWire=-1;save();draw()};
+$('del').onclick=()=>{if(selWire>=0)wires.splice(selWire,1);selWire=-1;save();draw()};
+function twice(b,l,fn){const o=b.textContent;b.onclick=()=>{if(armed===b){armed=null;b.textContent=o;fn()}else{armed=b;b.textContent=l;setTimeout(()=>{b.textContent=o;if(armed===b)armed=null},3000)}}}
+twice($('clear'),'Ketuk lagi: hapus',()=>{wires=[];sel=null;selWire=-1;save();draw()});
+twice($('demo'),'Ketuk lagi: isi',()=>{wires=groups({}).flatMap(m=>m.slice(1).map(p=>[m[0],p]));sel=null;selWire=-1;save();draw()});
+draw();fit();
+</script></body></html>
