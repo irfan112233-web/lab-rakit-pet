@@ -10,13 +10,16 @@ button:disabled{opacity:.4}
 #board{flex:1;min-height:0;width:100%;touch-action:none;display:block}
 #status{font-weight:700;margin-bottom:4px}
 #hint{color:#9fb3c8;font-size:13px;min-height:18px}
+#steps{max-height:36vh;overflow:auto;background:#18232f;padding:0 10px;border-top:1px solid #3a4d61}#steps h3{margin:8px 0 4px;font-size:15px}#snav{display:flex;gap:6px;background:#18232f;padding:6px 8px}[hidden]{display:none!important}
 #panel{display:none;max-height:38vh;overflow:auto;background:#18232f;padding:0 10px}
 #panel.open{display:block}ul{padding-left:18px;margin:4px 0}
 text{user-select:none;-webkit-user-select:none;pointer-events:none}
 </style></head><body>
-<header><div><button id="undo">Urungkan</button><button id="del" disabled>Hapus kabel</button><button id="zin">＋</button><button id="zout">－</button><button id="fit">Pas layar</button><button id="demo">Contoh benar</button><button id="clear">Kosongkan</button></div></header>
+<header><div><button id="guide" style="background:#1565c0">📋 Langkah pengerjaan</button><button id="undo">Urungkan</button><button id="del" disabled>Hapus kabel</button><button id="zin">＋</button><button id="zout">－</button><button id="fit">Pas layar</button><button id="demo">Contoh benar</button><button id="clear">Kosongkan</button></div></header>
 <svg id="board"></svg>
 <div id="panel"></div>
+<div id="steps" hidden><h3 id="stitle"></h3><div id="sbody"></div></div>
+<div id="snav" hidden><button id="prev">◀ Sebelumnya</button><button id="next">Berikutnya ▶</button><button id="exit">Tutup panduan</button></div>
 <footer><div id="status"></div><div id="hint"></div><button id="more">Hasil pemeriksaan</button></footer>
 <script>
 const PARTS=[
@@ -89,7 +92,7 @@ ESP:[300,190,'#14452f','R'],TFT:[560,190,'#8e2424','L'],IC:[560,510,'#242424','L
 C1:[800,20,'#1a237e','L'],C2:[800,160,'#1a237e','L'],C3:[800,300,'#1a237e','L'],C4:[800,440,'#1a237e','L'],C5:[800,580,'#1a237e','L'],C6:[800,720,'#1a237e','L']};
 const W=190,ROW=30,HEAD=44;
 const label={};for(const [id,name,pins] of PARTS)for(const [p,t] of pins)label[id+'.'+p]=name+' · '+(t||p);
-let wires=[],pos={},sel=null,selWire=-1,armed=null;
+let wires=[],pos={},sel=null,selWire=-1,armed=null,step=-1;
 for(const [id] of PARTS)pos[id]=LOOK[id].slice(0,2);
 try{const d=JSON.parse(localStorage.getItem('labpet2'))||{};wires=(d.wires||[]).filter(w=>label[w[0]]&&label[w[1]]);Object.assign(pos,d.pos||{})}catch(e){}
 function save(){try{localStorage.setItem('labpet2',JSON.stringify({wires,pos}))}catch(e){}}
@@ -108,8 +111,9 @@ function art(g,id,x,y){const a=(t,o)=>g.append(S(t,Object.assign({opacity:.35},o
  if(id[0]==='C')a('circle',{cx:x+150,cy:y+70,r:24,fill:'#90caf9'});
  if(id==='MIC')a('circle',{cx:x+55,cy:y+110,r:18,fill:'#000',opacity:.7});
  if(id==='BTN')a('circle',{cx:x+55,cy:y+72,r:18,fill:'#ff5252',opacity:.9})}
+function isNew(w){return PLAN.some(x=>x.s===step&&x.w[0]===w[0]&&x.w[1]===w[1])}
 function draw(){
- const f=uf(wires),used=new Set(wires.flat());
+ const cur=step<0?wires:PLAN.filter(x=>x.s<=step).map(x=>x.w),f=uf(cur),used=new Set(cur.flat());
  svg.replaceChildren();
  const defs=S('defs'),pat=S('pattern',{id:'g',width:30,height:30,patternUnits:'userSpaceOnUse'});pat.append(S('circle',{cx:2,cy:2,r:1.5,fill:'#33475c'}));defs.append(pat);
  svg.append(defs,S('rect',{x:-4000,y:-4000,width:9000,height:9000,fill:'url(#g)'}));
@@ -121,9 +125,10 @@ function draw(){
   pins.forEach(([p,t])=>{const k=id+'.'+p,[px,py]=at(k);
    g.append(S('text',{x:right?px-16:px+16,y:py+5,fill:'#fff','font-size':t&&t.length>12?12:14,'text-anchor':right?'end':'start'},String(t||p)))});
   svg.append(g)}
- wires.forEach((w,i)=>{const [x1,y1,d1]=at(w[0]),[x2,y2,d2]=at(w[1]),b=Math.max(50,Math.abs(x2-x1)/2);
+ const shown=step<0?wires:PLAN.filter(x=>x.s<=step).map(x=>x.w);
+ shown.forEach((w,i)=>{const [x1,y1,d1]=at(w[0]),[x2,y2,d2]=at(w[1]),b=Math.max(50,Math.abs(x2-x1)/2);
   const d=`M${x1} ${y1} C${x1+d1*b} ${y1} ${x2+d2*b} ${y2} ${x2} ${y2}`;
-  svg.append(S('path',{d,fill:'none',stroke:i===selWire?'#fff':color(w[0],w[1]),'stroke-width':i===selWire?7:3.5,opacity:selWire<0||i===selWire?.95:.35,'stroke-linecap':'round'}));
+  svg.append(S('path',{d,fill:'none',stroke:i===selWire?'#fff':color(w[0],w[1]),'stroke-width':step>=0?(isNew(w)?5:2):i===selWire?7:3.5,opacity:step>=0?(isNew(w)?1:.2):selWire<0||i===selWire?.95:.35,'stroke-linecap':'round'}));
   svg.append(S('path',{d,fill:'none',stroke:'transparent','stroke-width':14,'data-wire':i}))});
  for(const [id,,pins] of PARTS)for(const [p] of pins){const k=id+'.'+p,[px,py]=at(k);
   svg.append(S('circle',{cx:px,cy:py,r:k===sel?11:7,fill:k===sel?'#fff':used.has(k)?'#ffd54f':'#0f1720',stroke:'#ffd54f','stroke-width':2.5}));
@@ -159,6 +164,7 @@ svg.addEventListener('pointermove',e=>{if(!fingers.has(e.pointerId))return;finge
  else{view.x-=dx;view.y-=dy;setView()}});
 function end(e){fingers.delete(e.pointerId);pinch=0;const d=drag;drag=null;if(!d||e.type==='pointercancel')return;
  if(d.moved){save();return}
+ if(step>=0)return;
  if(d.pin){selWire=-1;if(!sel)sel=d.pin;else if(sel===d.pin)sel=null;else{if(!wires.some(w=>w.includes(sel)&&w.includes(d.pin)))wires.push([sel,d.pin]);sel=null;save()}}
  else if(d.wire!==undefined){selWire=+d.wire;sel=null}else{selWire=-1;sel=null}
  draw()}
@@ -173,5 +179,36 @@ $('del').onclick=()=>{if(selWire>=0)wires.splice(selWire,1);selWire=-1;save();dr
 function twice(b,l,fn){const o=b.textContent;b.onclick=()=>{if(armed===b){armed=null;b.textContent=o;fn()}else{armed=b;b.textContent=l;setTimeout(()=>{b.textContent=o;if(armed===b)armed=null},3000)}}}
 twice($('clear'),'Ketuk lagi: hapus',()=>{wires=[];sel=null;selWire=-1;save();draw()});
 twice($('demo'),'Ketuk lagi: isi',()=>{wires=groups({}).flatMap(m=>m.slice(1).map(p=>[m[0],p]));sel=null;selWire=-1;save();draw()});
+
+// ---- panduan langkah demi langkah ----
+const STEPS=[
+{t:'Persiapan',p:[],do:['Cek semua komponen sesuai daftar belanja.','Cocokkan tulisan pin di tiap modul dengan alat ini.','Siapkan multimeter, solder, timah, dan kabel jumper.'],tes:'Semua komponen ada dan tidak ada yang rusak.'},
+{t:'Tes ESP32 sendirian',p:[],do:['Pasang antena IPEX.','Sambungkan hanya kabel USB, belum ada kabel lain.','Upload program kedip (Blink) untuk LED di papan. Dari HP: compile jadi .bin, lalu upload lewat kabel OTG.'],tes:'LED di papan berkedip.'},
+{t:'Rakit jalur daya di perfboard',p:['ADP','F','D','C1'],do:['ADAPTOR HARUS DICABUT.','Solder DC jack, sekring, jalur +5V, jalur GND, dioda, dan kapasitor 1000µF.','Garis dioda menghadap ke arah ESP32. Sisi bergaris kapasitor ke GND.'],tes:'1) Sebelum dicolok: mode bunyi, merah di +5V, hitam di GND. Tidak boleh bunyi terus. 2) Colok: ukur 4,8 sampai 5,2 V. 3) Cabut lagi.'},
+{t:'Pasang ESP32',p:['ESP','C4'],do:['Cabut adaptor dan USB.','Pasang ESP32 di breadboard, sambungkan 5V lewat dioda, GND, dan kapasitor 470µF.'],tes:'Cek korslet, colok adaptor, lampu daya ESP32 menyala.'},
+{t:'Pasang layar',p:['TFT','C6'],do:['Cabut listrik.','Sambungkan layar. Tambahkan juga kapasitor kecil 100nF di dekat VCC layar.'],tes:'Upload kode tes layar: muncul tulisan.'},
+{t:'Pasang tombol',p:['BTN'],do:['Cabut listrik.','Pakai dua kaki tombol yang berseberangan diagonal.'],tes:'Upload kode tes tombol: Serial Monitor berubah saat ditekan.'},
+{t:'Pasang 74HCT244, resistor, dan LED ring',p:['IC','R','RING','C2'],do:['Cabut listrik.','Titik atau lekukan IC menandai pin 1.','Pasang 100nF di antara pin 20 dan pin 10, dan 100nF di dekat LED ring.','+5V LED ring diambil dari perfboard, bukan breadboard.'],tes:'Upload kode tes LED (12 LED): semua menyala.'},
+{t:'Pasang amplifier dan speaker',p:['AMP','SPK','C3'],do:['Cabut listrik.','Speaker hanya ke output + dan -, jangan ke GND.','+5V amplifier diambil dari perfboard. Tambahkan 100nF di dekat VIN.'],tes:'Upload kode tes nada: speaker berbunyi.'},
+{t:'Pasang mikrofon',p:['MIC','C5'],do:['Cabut listrik.','Mikrofon pakai 3V3, JANGAN 5V. L/R ke GND.','Tambahkan 100nF di dekat VDD.'],tes:'Upload kode tes mikrofon: angka di Serial Monitor naik saat bicara.'},
+{t:'Upload kode kata panggil',p:[],do:['Compile pet_kata_panggil.ino (PSRAM OPI, partisi ESP SR 16M), lalu upload.','Kode ini belum pernah diuji di perangkat asli.'],tes:'Ucapkan "Hi ESP", bicara, lalu rekamanmu diputar ulang.'},
+{t:'Hubungkan ke PET',p:[],do:['Sambungkan ESP32 dan HP ke Wi-Fi yang sama.','Kode penghubung ke PET di Termux belum dibuat.'],tes:'PET menjawab lewat speaker.'},
+{t:'Penyelesaian',p:[],do:['Setelah stabil, pindahkan ke perfboard dan solder.','Masukkan ke casing. Jauhkan mikrofon dari speaker, jangan pakai casing logam.'],tes:'Ulangi cek korslet sebelum dicolok terakhir kali.'}];
+const stepOf={};STEPS.forEach((s,i)=>s.p.forEach(id=>stepOf[id]=i));
+const PLAN=groups({}).flatMap(m=>m.slice(1).map(p=>[m[0],p])).map(w=>({w,s:Math.max(...w.map(k=>stepOf[k.split('.')[0]]))}));
+function el(t,x){const e=document.createElement(t);if(x!==undefined)e.textContent=x;return e}
+function showStep(i){
+ step=Math.max(0,Math.min(STEPS.length-1,i));const s=STEPS[step],now=PLAN.filter(x=>x.s===step);
+ $('stitle').textContent='Langkah '+(step+1)+' dari '+STEPS.length+': '+s.t;
+ const b=$('sbody');b.replaceChildren();
+ const list=(title,items)=>{const u=el('ul');items.forEach(t=>u.append(el('li',t)));b.append(el('strong',title),u)};
+ list('Kerjakan',s.do);list('Cek hasilnya',[s.tes]);
+ if(now.length)list('Kabel baru di langkah ini ('+now.length+')',now.map(x=>label[x.w[0]]+' → '+label[x.w[1]]));
+ $('steps').scrollTop=0;$('prev').disabled=step===0;$('next').disabled=step===STEPS.length-1;draw()}
+function guideMode(on){$('steps').hidden=$('snav').hidden=!on;document.querySelector('footer').hidden=on;$('panel').classList.remove('open');
+ for(const id of ['undo','del','demo','clear'])$(id).hidden=on;sel=null;selWire=-1;
+ if(on){showStep(0);fit()}else{step=-1;draw();fit()}}
+$('guide').onclick=()=>guideMode(step<0);$('exit').onclick=()=>guideMode(false);
+$('prev').onclick=()=>showStep(step-1);$('next').onclick=()=>showStep(step+1);
 draw();fit();
 </script></body></html>
